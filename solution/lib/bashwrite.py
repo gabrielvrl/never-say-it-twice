@@ -90,6 +90,52 @@ def _tok(text, op=False):
     return t
 
 
+def _substitution_end(text, i):
+    """Index of the `)` closing a `$(` whose body starts at i, honouring quotes, escapes and nesting.
+
+    Returns len(text) when it is unterminated (bash would reject the command)."""
+    n, depth = len(text), 1
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i += 1
+                elif text.startswith("$(", i):
+                    i = _substitution_end(text, i + 2)
+                i += 1
+            i += 1
+            continue
+        if c == "`":
+            j = text.find("`", i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "#" and (i == 0 or text[i - 1].isspace()):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("$(", i):
+            depth += 1
+            i += 2
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
 def _tokens(command):
     """Tokenize with quote tracking: `')'` is a word, a bare `)` is an operator.
 
@@ -97,7 +143,7 @@ def _tokens(command):
     substitutions found inside double quotes, to be parsed as commands of their own.
     Newlines separate commands, `#` starts a comment, a backslash-newline joins lines,
     and `$(` / backticks outside quotes open a nested command in the token stream."""
-    text = command.replace("\r\n", "\n").replace("\\\n", "")
+    text = command.replace("\r\n", "\n")
     out, nested, word, quoted, i, n = [], [], [], False, 0, len(text)
 
     def flush():
@@ -121,18 +167,17 @@ def _tokens(command):
         elif c == '"':
             i += 1
             while i < n and text[i] != '"':
-                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] == "\n":
+                    i += 2  # line continuation inside double quotes
+                elif text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
                     i += 1
                     word.append(text[i])
                     i += 1
                 elif text[i] == "$" and text.startswith("$(", i):
-                    j, depth = i + 2, 1
-                    while j < n and depth:
-                        depth += {"(": 1, ")": -1}.get(text[j], 0)
-                        j += 1
-                    nested.append(text[i + 2:j - 1])
+                    j = _substitution_end(text, i + 2)
+                    nested.append(text[i + 2:j])
                     word.append("$")
-                    i = j
+                    i = j + 1
                 elif text[i] == "`":
                     j = text.find("`", i + 1)
                     j = n if j < 0 else j
@@ -145,9 +190,9 @@ def _tokens(command):
             quoted = True
             i += 1
         elif c == "\\":
-            if i + 1 < n:
+            if i + 1 < n and text[i + 1] != "\n":
                 word.append(text[i + 1])
-            i += 2
+            i += 2  # an escaped char, or a backslash-newline continuation (dropped)
         elif c == "$" and text.startswith("$(", i):
             flush()
             out.append(_tok("(", op=True))  # $(...) outside quotes: a subshell in the stream

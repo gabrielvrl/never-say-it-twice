@@ -260,6 +260,24 @@ class WriteTargetTests(ProjectCase):
         self.assertFalse(self.guarded("# rm src/legacy/old-list.js"))
         self.assertFalse(self.guarded("echo hi # > src/legacy/old-list.js"))
 
+    def test_escaped_backslash_and_comment_before_newline(self):
+        self.assertTrue(self.guarded("echo \\\\\nrm src/legacy/old-list.js"), "escaped backslash, then a new command")
+        self.assertTrue(self.guarded("# note \\\nrm src/legacy/old-list.js"), "a comment ends at the newline")
+        self.assertTrue(self.guarded("echo 'a\\\nb' ; rm src/legacy/old-list.js"))
+        self.assertTrue(self.guarded('echo "a \\\n b" > src/legacy/old-list.js'), "continuation inside quotes")
+        self.assertEqual(self.rels("echo x \\\n> src/legacy/old-list.js"), ["src/legacy/old-list.js"])
+
+    def test_substitution_scan_is_quote_aware(self):
+        self.assertTrue(self.guarded('echo "$(echo \')\'; rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "$(echo "x)"; rm src/legacy/old-list.js)"'))
+        self.assertFalse(self.guarded('echo "$(echo \\")\\"; rm src/legacy/old-list.js)"'),
+                         "bash closes the substitution at the first bare ), the rm is quoted text")
+        self.assertTrue(self.guarded('echo "$(echo "$(echo \')\')"; rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "$(echo `echo \')\'`; rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "$(echo x # )\nrm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "$(rm src/legacy/old-list.js"'), "unterminated: parsed to the end")
+        self.assertFalse(self.guarded('echo "$(echo \')\')" ; echo "rm src/legacy/old-list.js"'))
+
     def test_unknown_directory_fails_closed(self):
         self.assertTrue(self.guarded("pushd -n src/legacy; rm old-list.js"))
         self.assertTrue(self.guarded("pushd src/new; pushd src/legacy; popd +1; rm old-list.js"))

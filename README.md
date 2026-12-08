@@ -114,6 +114,7 @@ output. Context injected by hooks is capped under Claude Code's 10,000-character
 ## Limits worth knowing
 
 - Cue detection is keyword based; Claude decides whether there is really something to record.
+- A failure hidden behind a pipe (`cmd 2>&1 | tail`) or `|| true` is recognised from failure markers in the output, so it can be missed when the output is unusual.
 - Lessons are learned from command pairs. A different working command with the same tool is
   taken as the fix, which can be wrong when the real fix was a code change.
 - Guards match the raw command with a regex, so `grep "npm install"` also counts as a breach.

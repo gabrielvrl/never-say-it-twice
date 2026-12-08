@@ -59,6 +59,27 @@ def failed_response(resp):
     return True, err
 
 
+# Exit status is hidden when the command ends in a filter pipe or `|| true`; then look at the output.
+_MASK_RE = re.compile(r"\|\s*(?:tail|head|grep|less|more|cat|sed|awk|tee|wc|sort|uniq|cut|tr)\b|\|\|\s*true\b|;\s*echo\b")
+_MASK_STRIP_RE = re.compile(r"(\s*2>&1)?\s*\|\s*(?:tail|head|cat|tee|less|more)\b[^|;&]*$|\s*\|\|\s*true\s*$|\s*;\s*echo\b.*$")
+_FAIL_MARKERS = re.compile(
+    r"command not found|No such file or directory|ELIFECYCLE|npm ERR!|ERR_PNPM|Traceback \(most recent call last\)|"
+    r"^\s*Error:|error TS\d+|FAILED|\bfailed\b.*\btests?\b|Tests?:\s+\d+ failed|ModuleNotFoundError|"
+    r"Cannot find module|fatal:|Segmentation fault|exit(?:ed with)? code [1-9]|panic:|SyntaxError|compilation failed",
+    re.I | re.M)
+
+
+def masked_failure(command, resp):
+    """(failed, error_text, core_command) for a command whose pipe or `|| true` hides the exit status."""
+    if not isinstance(resp, dict) or not _MASK_RE.search(command or ""):
+        return False, "", command
+    out = "\n".join(x for x in (resp.get("stderr"), resp.get("stdout")) if isinstance(x, str) and x.strip())
+    if not out or not _FAIL_MARKERS.search(out):
+        return False, "", command
+    core = _MASK_STRIP_RE.sub("", command).strip() or command
+    return True, out, core
+
+
 def command_key(command):
     """The tool a command really runs: skips `cd x &&`, env assignments, sudo; looks through
     npx/pnpm/yarn/`npm run`/`python -m`; keeps the subcommand for git, docker and the like."""
@@ -195,6 +216,10 @@ def main(payload):
     failed, err = failed_response(payload.get("tool_response"))
     if failed:
         failure_post.record_failure(payload, command, err, "PostToolUse")
+        return
+    masked, err, core = masked_failure(command, payload.get("tool_response"))
+    if masked:
+        failure_post.record_failure(payload, core, err, "PostToolUse")
         return
     learn(payload, command)
 

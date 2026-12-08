@@ -215,3 +215,31 @@ class ViaRunSh(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MaskedFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.project = tempfile.mkdtemp()
+        self.env = dict(os.environ)
+        os.environ["CLAUDE_PROJECT_DIR"] = self.project
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env)
+        shutil.rmtree(self.project)
+
+    def test_pipe_to_tail_hides_exit_but_output_shows_failure(self):
+        import success_post as sp
+        resp = {"stdout": "> demo@ test\n> vitest\n\nsh: vitest: command not found\n ELIFECYCLE  Test failed.", "stderr": "", "interrupted": False}
+        failed, err, core = sp.masked_failure("pnpm test 2>&1 | tail -30", resp)
+        self.assertTrue(failed)
+        self.assertEqual(core, "pnpm test")
+        self.assertIn("vitest: command not found", err)
+        self.assertFalse(sp.masked_failure("pnpm test 2>&1 | tail -30", {"stdout": "all 12 tests passed"})[0])
+        self.assertFalse(sp.masked_failure("pnpm test", {"stdout": "command not found"})[0])  # no mask: exit code decides
+        self.assertTrue(sp.masked_failure("npm run build || true", {"stdout": "npm ERR! missing script"})[0])
+        # end to end: recorded as a failure under the core command
+        sp.main({"session_id": "m1", "cwd": self.project, "tool_name": "Bash",
+                 "tool_input": {"command": "pnpm test 2>&1 | tail -30"}, "tool_response": resp})
+        d = store.load(self.project)
+        self.assertEqual([f["command"] for f in store.pending_failures(d)], ["pnpm test"])

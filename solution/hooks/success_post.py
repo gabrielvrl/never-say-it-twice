@@ -73,6 +73,8 @@ def masked_failure(command, resp):
     """(failed, error_text, core_command) for a command whose pipe or `|| true` hides the exit status."""
     if not isinstance(resp, dict) or not _MASK_RE.search(command or ""):
         return False, "", command
+    if failure_post.touches_secrets(command):
+        return False, "", command  # check the whole command, not just the part kept as the label
     out = "\n".join(x for x in (resp.get("stderr"), resp.get("stdout")) if isinstance(x, str) and x.strip())
     if not out or not _FAIL_MARKERS.search(out):
         return False, "", command

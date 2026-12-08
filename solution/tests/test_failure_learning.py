@@ -238,6 +238,7 @@ class MaskedFailureTests(unittest.TestCase):
         self.assertFalse(sp.masked_failure("pnpm test 2>&1 | tail -30", {"stdout": "all 12 tests passed"})[0])
         self.assertFalse(sp.masked_failure("pnpm test", {"stdout": "command not found"})[0])  # no mask: exit code decides
         self.assertTrue(sp.masked_failure("npm run build || true", {"stdout": "npm ERR! missing script"})[0])
+        self.assertFalse(sp.masked_failure("pnpm test 2>&1 | tee .env", {"stdout": "command not found"})[0])
         # end to end: recorded as a failure under the core command
         sp.main({"session_id": "m1", "cwd": self.project, "tool_name": "Bash",
                  "tool_input": {"command": "pnpm test 2>&1 | tail -30"}, "tool_response": resp})

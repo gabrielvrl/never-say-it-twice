@@ -163,7 +163,9 @@ class WriteTargetTests(ProjectCase):
     def test_garbage_is_harmless(self):
         self.assertEqual(bashwrite.write_targets("", self.project), [])
         self.assertEqual(bashwrite.write_targets(None, self.project), [])
-        self.assertEqual(self.rels("echo 'unterminated > src/legacy/x.js"), ["src/legacy/x.js"])
+        self.assertEqual(self.rels("echo 'unterminated > src/legacy/x.js"), [], "bash rejects it; nothing is written")
+        self.assertEqual(self.rels('echo "unterminated > src/legacy/x.js'), [])
+        self.assertEqual(self.rels("echo x > src/legacy/x.js \\"), ["src/legacy/x.js"])
         self.assertEqual(self.rels("cp"), [])
         self.assertEqual(self.rels("cp a.js"), [])
         self.assertEqual(self.rels(">"), [])
@@ -179,7 +181,7 @@ class WriteTargetTests(ProjectCase):
         deep = "rm src/legacy/old-list.js"
         for _ in range(6):
             deep = "sh -c %s" % json.dumps(deep)
-        self.assertEqual(self.rels(deep), [], "too deeply nested is given up, not an error")
+        self.assertTrue(self.guarded(deep), "too deeply nested counts as touching everything")
 
     def test_git_dash_c_and_tree_rewrites(self):
         self.assertTrue(self.guarded("git -C src/legacy checkout -- old-list.js"))
@@ -212,6 +214,28 @@ class WriteTargetTests(ProjectCase):
         self.assertTrue(self.guarded("cd src/legacy; cd /tmp; cd -; rm old-list.js"))
         self.assertTrue(self.guarded("pushd src/legacy; rm old-list.js; popd"))
         self.assertFalse(self.guarded("pushd src/legacy; popd; rm old-list.js"))
+
+    def test_quoted_operators_are_words(self):
+        self.assertTrue(self.guarded("cd src/legacy && echo ')' && rm old-list.js"))
+        self.assertTrue(self.guarded("(cd src/legacy; echo ')'; rm old-list.js)"))
+        self.assertTrue(self.guarded("cd src/legacy; echo ';'; rm old-list.js"))
+        self.assertTrue(self.guarded("echo x > 'src/legacy/old-list.js'"))
+        self.assertTrue(self.guarded('rm "src/legacy/old-list.js"'))
+        self.assertTrue(self.guarded("rm src/legacy/old-list.js ) ; rm src/legacy/helpers.js"))
+        self.assertEqual(self.rels("echo 'cd src/legacy'; rm old-list.js"), ["old-list.js"])
+        self.assertFalse(self.guarded("echo '> src/legacy/old-list.js'"))
+
+    def test_dir_stack_like_bash(self):
+        self.assertTrue(self.guarded("cd src/legacy; popd; rm old-list.js"), "popd on an empty stack stays put")
+        self.assertTrue(self.guarded("pushd src/legacy; pushd; pushd; rm old-list.js"), "bare pushd swaps")
+        self.assertFalse(self.guarded("pushd src/legacy; pushd; rm old-list.js"))
+        self.assertTrue(self.guarded("pushd src/new; pushd ../legacy; popd; popd; rm src/legacy/old-list.js"))
+        self.assertFalse(self.guarded("pushd src/legacy; popd; rm old-list.js"))
+
+    def test_symlinked_parent_folder(self):
+        os.symlink(os.path.join(self.project, "src/legacy"), os.path.join(self.project, "lnk"))
+        self.assertTrue(self.guarded("echo x > lnk/brand-new.js"), "new file through a symlinked folder")
+        self.assertTrue(self.guarded("rm lnk/old-list.js"))
 
     def test_symlink_into_guarded_folder(self):
         os.symlink(os.path.join(self.project, "src/legacy/old-list.js"), os.path.join(self.project, "alias.js"))

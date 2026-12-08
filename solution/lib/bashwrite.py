@@ -15,7 +15,6 @@ an error.
 import glob
 import os
 import re
-import shlex
 
 import store
 
@@ -73,27 +72,93 @@ _ONE_LINER_RES = [
 ]
 
 
+_OPERATORS = ("&&", "||", "|&", ";;", "&>>", "&>", ">>", ">|", ">&", "<<<", "<<", "<>", "<&",
+              ";", "|", "&", "(", ")", "<", ">")
+_OP_CHARS = set(";&|()<>")
+_SUBSHELL_OPEN, _SUBSHELL_CLOSE = ("(",), (")",)
+
+
+class _Tok(str):
+    """A shell word (quotes removed) or a bare operator (`op` True)."""
+    op = False
+
+
+def _tok(text, op=False):
+    t = _Tok(text)
+    t.op = op
+    return t
+
+
 def _tokens(command):
+    """Tokenize with quote tracking: `')'` is a word, a bare `)` is an operator.
+
+    Newlines separate commands; `$(` and backticks open a nested command."""
     text = command.replace("\r\n", "\n").replace("\n", " ; ")
     text = text.replace("$(", " ( ").replace("`", " ; ")
-    try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        return list(lex)
-    except ValueError:
-        return [t for t in re.split(r"(\s+|&&|\|\||\|&|&>>|&>|>>|>\||<<<|<<|<>|>&|[;|&()<>])", text) if t and not t.isspace()]
+    out, word, quoted, i, n = [], [], False, 0, len(text)
+
+    def flush():
+        nonlocal word, quoted
+        if word or quoted:
+            out.append(_tok("".join(word)))
+        word, quoted = [], False
+
+    while i < n:
+        c = text[i]
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                j = n
+            word.append(text[i + 1:j])
+            quoted = True
+            i = j + 1
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                    i += 1
+                word.append(text[i])
+                i += 1
+            quoted = True
+            i += 1
+        elif c == "\\":
+            if i + 1 < n:
+                word.append(text[i + 1])
+            i += 2
+        elif c.isspace():
+            flush()
+            i += 1
+        elif c in _OP_CHARS:
+            fd = "".join(word) if word and not quoted and "".join(word).isdigit() else ""
+            if fd:
+                word = []
+            flush()
+            for op in _OPERATORS:
+                if text.startswith(op, i):
+                    break
+            else:
+                op = c
+            out.append(_tok(fd + op if fd and op[0] in "<>" else op, op=True))
+            i += len(op)
+        else:
+            word.append(c)
+            i += 1
+    flush()
+    return out
 
 
 def _simple_commands(tokens):
-    """Split a token list on shell separators into simple commands (lists of tokens)."""
+    """Split a token list on shell separators into simple commands (lists of words/redirects)."""
     out, cur = [], []
     for tok in tokens:
-        if tok in SEPARATORS:
+        if tok.op and tok in SEPARATORS or tok.op and tok == ";;":
             if cur:
                 out.append(cur)
             cur = []
-            if tok in ("(", ")"):
-                out.append([tok])  # subshell scope marker
+            if tok == "(":
+                out.append(_SUBSHELL_OPEN)
+            elif tok == ")":
+                out.append(_SUBSHELL_CLOSE)
         else:
             cur.append(tok)
     if cur:
@@ -108,19 +173,19 @@ def _split_redirects(toks):
     while i < len(toks):
         tok = toks[i]
         nxt = toks[i + 1] if i + 1 < len(toks) else None
-        if tok.isdigit() and nxt in WRITE_REDIRECTS | READ_REDIRECTS:
-            i += 1  # fd number before an operator: `2>`
+        if tok.op:
+            op = tok.lstrip("0123456789")
+            if op in WRITE_REDIRECTS:
+                if nxt is not None and not nxt.op and not nxt.isdigit() and nxt != "-":
+                    targets.append(str(nxt))
+                i += 2
+                continue
+            if op in READ_REDIRECTS or op == "<&":
+                i += 2
+                continue
+            i += 1  # any other operator inside a simple command: skip it
             continue
-        if tok in WRITE_REDIRECTS:
-            if nxt is not None and not nxt.isdigit() and nxt != "-" and not nxt.startswith("&"):
-                if not (tok == ">&" and nxt.isdigit()):
-                    targets.append(nxt)
-            i += 2
-            continue
-        if tok in READ_REDIRECTS:
-            i += 2
-            continue
-        words.append(tok)
+        words.append(str(tok))
         i += 1
     return words, targets
 
@@ -359,22 +424,39 @@ def _resolve(project, base, raw):
         paths = [ap]
     out = []
     for p in paths:
-        real = os.path.realpath(p) if os.path.lexists(p) else p
-        for cand in {p, real}:
-            rel = store.rel_path(project, cand)
-            if rel:
-                out.append((rel, os.path.isdir(p)))
+        for cand in {p, _realpath_lenient(p)}:
+            for root in {project, os.path.realpath(project)}:
+                rel = store.rel_path(root, cand)
+                if rel:
+                    out.append((rel, os.path.isdir(p)))
+                    break
     return out
+
+
+def _realpath_lenient(path):
+    """realpath of the longest existing ancestor, with the missing tail appended."""
+    head, tail = path, []
+    while head and not os.path.lexists(head):
+        head, last = os.path.split(head)
+        if not last:
+            break
+        tail.insert(0, last)
+    if not head:
+        return path
+    return os.path.join(os.path.realpath(head), *tail) if tail else os.path.realpath(head)
 
 
 def write_targets(command, project, _base=None, _depth=0):
     """[(rel_path, is_dir)] project paths the command writes to, in order, without duplicates."""
-    if not isinstance(command, str) or not command.strip() or _depth > MAX_DEPTH:
+    if not isinstance(command, str) or not command.strip():
         return []
+    if _depth > MAX_DEPTH:
+        return [(".", True)]  # nobody nests four shells by accident: treat as touching everything
     project = os.path.realpath(os.path.abspath(project))
     base = _base or project
     previous = base
-    stack = []  # bases saved on entering a subshell
+    scopes = []  # bases saved on entering a subshell
+    dirs = []    # the pushd/popd stack, as bash keeps it (top is the current dir's predecessor)
     found, seen = [], set()
 
     def add(raw, is_dir=None):
@@ -390,32 +472,38 @@ def write_targets(command, project, _base=None, _depth=0):
                 found.append((rel, d))
 
     for simple in _simple_commands(_tokens(command)):
-        if simple == ["("]:
-            stack.append(base)
+        if simple is _SUBSHELL_OPEN:
+            scopes.append((base, list(dirs)))
             continue
-        if simple == [")"]:
-            base = stack.pop() if stack else project
-            continue
+        if simple is _SUBSHELL_CLOSE:
+            if scopes:
+                base, dirs = scopes.pop()
+            continue  # a stray ')' leaves the tracked dir alone
         words, redirects = _split_redirects(simple)
         for r in redirects:
             add(r)
         plain = _strip_wrappers(_strip_env_assignments(words))
         if plain and plain[0] in ("cd", "pushd", "popd"):
-            if plain[0] == "popd":
-                base, previous = (stack.pop() if stack else project), base
-                continue
             args = [w for w in plain[1:] if not w.startswith("-") or w == "-"]
+            if plain[0] == "popd":
+                if dirs:  # with an empty stack bash prints an error and stays put
+                    previous, base = base, dirs.pop()
+                continue
             new = None
             if not args:
-                new = os.path.expanduser("~")
+                if plain[0] == "pushd":
+                    if dirs:  # bare pushd swaps the two top dirs
+                        new, dirs[-1] = dirs[-1], base
+                else:
+                    new = os.path.expanduser("~")
             elif args[0] == "-":
                 new = previous
             elif "$" not in args[0]:
                 target = os.path.expanduser(args[0]) if args[0].startswith("~") else args[0]
                 new = target if os.path.isabs(target) else os.path.normpath(os.path.join(base, target))
-            if new is not None:
                 if plain[0] == "pushd":
-                    stack.append(base)
+                    dirs.append(base)
+            if new is not None:
                 previous, base = base, new
             continue
         script = _nested_script(plain)

@@ -308,6 +308,21 @@ class WriteTargetTests(ProjectCase):
         self.assertTrue(self.guarded('echo "a\\"#" &\\\n& rm src/legacy/old-list.js'))
         self.assertTrue(self.guarded("echo x > >(cat) ; echo y > src/legacy/old-list.js"), "operator after a redirect")
 
+    def test_double_dollar_is_the_pid(self):
+        # each case checked against bash: RAN printed <=> the rm would run
+        self.assertTrue(self.guarded("echo $$'a\\'; rm src/legacy/old-list.js; echo b'c'"), "$$ then a plain quote")
+        self.assertFalse(self.guarded("echo \\$$'a\\'; rm src/legacy/old-list.js'"), "escaped $, then $'...' hides the rm")
+        self.assertTrue(self.guarded("echo \\$\\$'a\\'; rm src/legacy/old-list.js; echo b'c'"), "two escaped $, plain quote")
+        self.assertFalse(self.guarded("echo $$$'a\\'; rm src/legacy/old-list.js'"), "$$ then $'...' hides the rm")
+        self.assertFalse(self.guarded("echo $'a\\'; rm src/legacy/old-list.js'"))
+
+    def test_ansi_decoder_digit_counts(self):
+        self.assertEqual(bashwrite._ansi_decode("\\x6f\\157\\u006f\\U0000006f"), "oooo")
+        self.assertEqual(bashwrite._ansi_decode("a\\x6"), "a\x06")
+        self.assertEqual(bashwrite._ansi_decode("\\cA\\e\\n\\'\\\\"), "\x01\x1b\n'\\")
+        self.assertEqual(bashwrite._ansi_decode("\\q\\x"), "\\q\\x")
+        self.assertEqual(bashwrite._ansi_decode("src/legacy/\\x6fld-list.js"), "src/legacy/old-list.js")
+
     def test_unknown_directory_fails_closed(self):
         self.assertTrue(self.guarded("pushd -n src/legacy; rm old-list.js"))
         self.assertTrue(self.guarded("pushd src/new; pushd src/legacy; popd +1; rm old-list.js"))

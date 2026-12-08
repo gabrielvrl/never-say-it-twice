@@ -90,67 +90,73 @@ def _tok(text, op=False):
     return t
 
 
-def _join_lines(text):
-    """Drop backslash-newline pairs everywhere bash does: outside single quotes and comments."""
-    out, i, n, in_single, in_double, ansi = [], 0, len(text), False, False, False
-    while i < n:
-        c = text[i]
-        if c == "#" and not in_single and not in_double and \
-                (not out or (len(out[-1]) == 1 and (out[-1].isspace() or out[-1] in _OP_CHARS))):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            out.append(text[i:j])  # a comment runs to the raw newline; no joining inside it
-            i = j
-            continue
-        if c == '"' and not in_single:
-            in_double = not in_double
-            out.append(c)
-            i += 1
-            continue
-        if in_single:
-            if c == "\\" and ansi and i + 1 < n:
-                out.append(text[i:i + 2])  # $'...' honours backslash escapes
-                i += 2
-                continue
-            if c == "'":
-                in_single = ansi = False
-            out.append(c)
-            i += 1
-        elif c == "\\":
-            if i + 1 < n and text[i + 1] == "\n":
-                i += 2  # the continuation itself
-                continue
-            out.append(text[i:i + 2])
-            i += 2
-        elif c == "'" and not in_double:
-            in_single, ansi = True, bool(out) and out[-1] == "$"
-            out.append(c)
-            i += 1
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+_ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+                "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
 def _ansi_decode(body):
-    """Decode the body of a $'...' string the way bash does (\\n, \\t, \\xHH, \\NNN, \\uHHHH, \\e, \\cX, ...)."""
-    body = re.sub(r"\\c(.)", lambda m: "\\x%02x" % (ord(m.group(1).upper()) & 31), body)
-    body = body.replace("\\e", "\\x1b").replace("\\E", "\\x1b").replace("\\?", "?").replace("\\'", "'")
-    try:
-        return body.encode("latin-1", "backslashreplace").decode("unicode_escape")
-    except (UnicodeDecodeError, ValueError):
-        return re.sub(r"\\(.)", r"\1", body)
+    """Decode the body of a $'...' string the way bash does: \\n \\t \\xH{1,2} \\NNN \\uH{1,4} \\UH{1,8} \\cX ..."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c != "\\" or i + 1 >= n:
+            out.append(c)
+            i += 1
+            continue
+        e = body[i + 1]
+        if e in _ANSI_SIMPLE:
+            out.append(_ANSI_SIMPLE[e])
+            i += 2
+        elif e in "xuU":
+            width = {"x": 2, "u": 4, "U": 8}[e]
+            m = re.match(r"[0-9a-fA-F]{1,%d}" % width, body[i + 2:])
+            if m:
+                try:
+                    out.append(chr(int(m.group(0), 16)))
+                except (ValueError, OverflowError):
+                    out.append("?")
+                i += 2 + len(m.group(0))
+            else:
+                out.append("\\" + e)  # not an escape bash knows: kept literally
+                i += 2
+        elif e in "01234567":
+            m = re.match(r"[0-7]{1,3}", body[i + 1:])
+            out.append(chr(int(m.group(0), 8) & 0xFF))
+            i += 1 + len(m.group(0))
+        elif e == "c" and i + 2 < n:
+            out.append(chr(ord(body[i + 2].upper()) & 31))
+            i += 3
+        else:
+            out.append("\\" + e)
+            i += 2
+    return "".join(out)
 
 
 def _ansi_start(text, i):
-    """Is the `'` at i preceded by an unescaped `$`?"""
-    if i == 0 or text[i - 1] != "$":
-        return False
-    j, backslashes = i - 2, 0
+    """Does the quote at i open a $'...' string? Only an odd run of unescaped `$` does: `$$'x'` is the PID."""
+    j = i - 1
+    while j >= 0 and text[j] == "$":
+        j -= 1
+    dollars = i - 1 - j
+    backslashes = 0
     while j >= 0 and text[j] == "\\":
         backslashes += 1
         j -= 1
-    return backslashes % 2 == 0
+    if backslashes % 2:
+        dollars -= 1  # the first `$` of the run is escaped
+    return dollars % 2 == 1
+
+
+def _peek(text, i, k):
+    """Up to k characters from i with backslash-newline pairs skipped, and the index just past them."""
+    out = []
+    while i < len(text) and len(out) < k:
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] == "\n":
+            i += 2
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out), i
 
 
 def _single_quote_end(text, i, ansi):
@@ -174,7 +180,7 @@ def _substitution_end(text, i):
     while i < n:
         c = text[i]
         if c == "\\":
-            i += 2
+            i += 2  # an escaped char, or a continuation
             continue
         if c == "'":
             i = _single_quote_end(text, i + 1, ansi=_ansi_start(text, i))
@@ -197,9 +203,9 @@ def _substitution_end(text, i):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
-        if text.startswith("$(", i):
+        if c == "$" and _peek(text, i + 1, 1)[0] == "(":
             depth += 1
-            i += 2
+            i = _peek(text, i + 1, 1)[1]
             continue
         if c == "(":
             depth += 1
@@ -216,29 +222,40 @@ def _tokens(command):
 
     Returns (tokens, nested): nested holds the bodies of `$(...)` and backtick
     substitutions found inside double quotes, to be parsed as commands of their own.
-    Newlines separate commands, `#` starts a comment, a backslash-newline joins lines,
-    and `$(` / backticks outside quotes open a nested command in the token stream."""
-    text = _join_lines(command.replace("\r\n", "\n"))
+    Newlines separate commands, `#` starts a comment, a backslash-newline joins lines
+    (also inside operators and `$(`), `$(` / backticks outside quotes open a nested
+    command in the token stream, `$'...'` is decoded like bash."""
+    text = command.replace("\r\n", "\n")
     out, nested, word, quoted, i, n = [], [], [], False, 0, len(text)
+    dollars = 0  # consecutive unescaped `$` just appended to the word
 
     def flush():
-        nonlocal word, quoted
+        nonlocal word, quoted, dollars
         if word or quoted:
             out.append(_tok("".join(word)))
-        word, quoted = [], False
+        word, quoted, dollars = [], False, 0
 
     while i < n:
         c = text[i]
+        if c == "\\" and i + 1 < n and text[i + 1] == "\n":
+            i += 2  # line continuation
+            continue
         ansi = False
-        if c == "$" and i + 1 < n and text[i + 1] in "'\"":
-            i += 1  # $'...' and $"..." are quoted strings
-            c = text[i]
-            ansi = c == "'"
+        if c == "$":
+            nxt, j = _peek(text, i + 1, 1)
+            if nxt in ("'", '"') and dollars % 2 == 0:
+                ansi = nxt == "'"
+                i, c = j - 1, nxt  # $'...' and $"..." are quoted strings
+            elif nxt == "(":
+                flush()
+                out.append(_tok("(", op=True))  # $(...) outside quotes: a subshell in the stream
+                i = j
+                continue
         if c == "'":
             j = _single_quote_end(text, i + 1, ansi)
-            body = text[i + 1:j - 1] if j <= n and text[j - 1:j] == "'" else text[i + 1:j]
+            body = text[i + 1:j - 1] if text[j - 1:j] == "'" else text[i + 1:j]
             word.append(_ansi_decode(body) if ansi else body)
-            quoted = True
+            quoted, dollars = True, 0
             i = j
         elif c == '"':
             i += 1
@@ -249,9 +266,10 @@ def _tokens(command):
                     i += 1
                     word.append(text[i])
                     i += 1
-                elif text[i] == "$" and text.startswith("$(", i):
-                    j = _substitution_end(text, i + 2)
-                    nested.append(text[i + 2:j])
+                elif text[i] == "$" and _peek(text, i + 1, 1)[0] == "(":
+                    start = _peek(text, i + 1, 1)[1]
+                    j = _substitution_end(text, start)
+                    nested.append(text[start:j])
                     word.append("$")
                     i = j + 1
                 elif text[i] == "`":
@@ -263,15 +281,12 @@ def _tokens(command):
                 else:
                     word.append(text[i])
                     i += 1
-            quoted = True
+            quoted, dollars = True, 0
             i += 1
         elif c == "\\":
-            if i + 1 < n and text[i + 1] != "\n":
+            if i + 1 < n:
                 word.append(text[i + 1])
-            i += 2  # an escaped char, or a backslash-newline continuation (dropped)
-        elif c == "$" and text.startswith("$(", i):
-            flush()
-            out.append(_tok("(", op=True))  # $(...) outside quotes: a subshell in the stream
+            dollars = 0
             i += 2
         elif c == "`":
             flush()
@@ -279,7 +294,7 @@ def _tokens(command):
             i += 1
         elif c == "#" and not word and not quoted:
             j = text.find("\n", i)
-            i = n if j < 0 else j  # comment runs to the end of the line
+            i = n if j < 0 else j  # comment runs to the raw newline
         elif c == "\n":
             flush()
             out.append(_tok(";", op=True))
@@ -292,15 +307,17 @@ def _tokens(command):
             if fd:
                 word = []
             flush()
+            ahead, _ = _peek(text, i, 3)
             for op in _OPERATORS:
-                if text.startswith(op, i):
+                if ahead.startswith(op):
                     break
             else:
                 op = c
             out.append(_tok(fd + op if fd and op[0] in "<>" else op, op=True))
-            i += len(op)
+            i = _peek(text, i, len(op))[1]
         else:
             word.append(c)
+            dollars = dollars + 1 if c == "$" else 0
             i += 1
     flush()
     return out, nested

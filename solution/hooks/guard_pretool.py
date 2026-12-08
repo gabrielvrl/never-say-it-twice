@@ -27,6 +27,7 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 NOTE_CHARS = 120
 SHOW_CHARS = 80
 REASON_CHARS = 600
+_COMPOUND_RE = re.compile(r"[;&|`\n]|\$\(")
 
 
 def _plugin_root():
@@ -80,7 +81,8 @@ def _bash_guard_matches(guard, command):
     if not isinstance(pattern, str) or not pattern:
         return False
     stripped = command.lstrip()
-    if stripped.startswith("echo ") or stripped.startswith("#"):
+    # Only a whole-command echo/comment is exempt: `echo x; npm i` still counts.
+    if (stripped.startswith("echo ") or stripped.startswith("#")) and not _COMPOUND_RE.search(stripped):
         return False
     try:
         return re.search(pattern, command) is not None

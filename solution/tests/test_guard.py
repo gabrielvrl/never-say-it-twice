@@ -268,3 +268,13 @@ class GuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EchoBypassTest(unittest.TestCase):
+    def test_compound_echo_is_not_exempt(self):
+        import guard_pretool as gp
+        guard = {"tool": "Bash", "pattern": r"\bnpm (i|install)\b"}
+        self.assertFalse(gp._bash_guard_matches(guard, "echo npm install is banned"))
+        self.assertTrue(gp._bash_guard_matches(guard, "echo hi; npm install"))
+        self.assertTrue(gp._bash_guard_matches(guard, "echo $(npm install)"))
+        self.assertTrue(gp._bash_guard_matches(guard, "# comment\nnpm install"))

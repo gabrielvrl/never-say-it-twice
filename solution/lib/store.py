@@ -42,7 +42,8 @@ Public API (stable; hooks and skills call these, agents do not change them):
     project_dir(payload=None)          -> absolute project path (CLAUDE_PROJECT_DIR, payload["cwd"], or cwd)
     store_path(project)                -> path of memory.json
     load(project)                      -> dict (empty store if missing or unreadable)
-    save(project, data)                -> None. Redacts every string, writes atomically.
+    save(project, data)                -> None. Redacts every string, writes atomically, then mirrors
+                                          active rules into CLAUDE.md managed blocks (see claudemd.py).
     default_who(project)               -> git user.name, else "user"
     new_rule(text, why, who, when=None, kind="rule", source="user", paths=None, tasks=None,
              until=None, guard=None)   -> rule dict (not yet added)
@@ -135,6 +136,11 @@ def save(project, data):
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
+    try:
+        import claudemd
+        claudemd.sync(project, data)
+    except Exception:
+        pass  # CLAUDE.md mirroring must never stop the store from saving
 
 
 def default_who(project):
@@ -473,6 +479,7 @@ def main(argv=None):
     s = sub.add_parser("show", help="show one rule as JSON")
     s.add_argument("id")
     sub.add_parser("path", help="print the store path")
+    sub.add_parser("sync", help="rewrite the CLAUDE.md managed blocks from the store")
 
     args = ap.parse_args(argv)
     project = os.path.abspath(args.project) if args.project else project_dir()
@@ -480,6 +487,11 @@ def main(argv=None):
 
     if args.cmd == "path":
         print(store_path(project))
+        return 0
+    if args.cmd == "sync":
+        import claudemd
+        for p in claudemd.sync(project, data):
+            print("wrote %s" % os.path.relpath(p, project))
         return 0
     if args.cmd == "list":
         rules = data["rules"] if args.all else active_rules(data)

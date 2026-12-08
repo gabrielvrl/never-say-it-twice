@@ -44,8 +44,12 @@ _COPY_LIKE = {"cp", "mv", "rsync", "install", "ln"}
 # every positional is written
 _ALL_ARGS = {"tee", "rm", "unlink", "rmdir", "truncate", "shred", "touch", "mkdir"}
 _GIT_WRITE_SUBCOMMANDS = {"checkout", "restore", "rm", "mv", "switch"}
+# subcommands that rewrite the work tree as a whole when no pathspec is given
+_GIT_TREE_SUBCOMMANDS = {"reset", "clean", "stash", "apply", "merge", "pull", "rebase", "cherry-pick", "revert", "am"}
 _GIT_VALUE_OPTS = {"-b", "-B", "--orphan", "--source", "-s", "--pathspec-from-file", "-C", "--git-dir",
-                   "--work-tree", "-c"}
+                   "--work-tree", "-c", "--exec", "-x", "--onto", "-m", "--strategy", "-X", "--strategy-option"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+MAX_DEPTH = 3
 
 _FS = r"""(?:fs|fsp|fsPromises|promises|require\(\s*['"](?:node:)?fs(?:/promises)?['"]\s*\))"""
 _INTERPRETER_RE = re.compile(r"(?<![\w.-])(?:python[0-9.]*|py|node|nodejs|bun|deno|tsx|ts-node)(?![\w.-])")
@@ -88,6 +92,8 @@ def _simple_commands(tokens):
             if cur:
                 out.append(cur)
             cur = []
+            if tok in ("(", ")"):
+                out.append([tok])  # subshell scope marker
         else:
             cur.append(tok)
     if cur:
@@ -210,24 +216,76 @@ def _dd_targets(words):
 
 
 def _git_targets(words):
+    """Paths a git command writes, relative to its own -C / --work-tree dir (prefixed on the way out)."""
     if len(words) < 2:
         return []
-    i = 1
+    i, prefix = 1, ""
     while i < len(words) and words[i].startswith("-"):  # git -C dir, --no-pager, ...
-        if words[i] in _GIT_VALUE_OPTS:
+        if words[i] in ("-C", "--work-tree") and i + 1 < len(words):
+            prefix = os.path.join(prefix, words[i + 1]) if prefix else words[i + 1]
+            i += 1
+        elif words[i].startswith("--work-tree="):
+            prefix = words[i].split("=", 1)[1]
+        elif words[i] in _GIT_VALUE_OPTS:
             i += 1
         i += 1
-    if i >= len(words) or words[i] not in _GIT_WRITE_SUBCOMMANDS:
+    if i >= len(words):
         return []
-    sub = words[i]
-    args = words[i + 1:]
-    if "--" in args:
-        return [a for a in args[args.index("--") + 1:]]
-    pos = _positionals(args, _GIT_VALUE_OPTS)
-    if sub in ("checkout", "switch") and pos:
-        # `git checkout main` is a branch, not a file; only count paths that look like files
-        return [p for p in pos if "/" in p or "." in p]
-    return pos
+    sub, args = words[i], words[i + 1:]
+    if sub in _GIT_TREE_SUBCOMMANDS:
+        pos = args[args.index("--") + 1:] if "--" in args else _positionals(args, _GIT_VALUE_OPTS)
+        if sub == "reset":
+            pos = [p for p in pos if "/" in p or "." in p]  # `git reset HEAD~1` names a commit
+            if not any(a in ("--hard", "--merge", "--keep") for a in args) and not pos:
+                return []
+        if sub == "stash" and pos:
+            if pos[0] in ("list", "show"):
+                return []
+            if pos[0] in ("push", "pop", "apply", "drop", "save", "clear", "branch", "create", "store"):
+                pos = pos[1:]
+            pos = [p for p in pos if not re.match(r"^stash@\{\d+\}$", p)]
+        if sub in ("apply", "am"):
+            pos = []  # the arguments are patch files; the patch can touch anything
+        targets = pos or ["."]
+    elif sub in _GIT_WRITE_SUBCOMMANDS:
+        if "--" in args:
+            targets = args[args.index("--") + 1:]
+        else:
+            targets = _positionals(args, _GIT_VALUE_OPTS)
+            if sub in ("checkout", "switch"):
+                # `git checkout main` is a branch, not a file; only count paths that look like files
+                targets = [p for p in targets if "/" in p or "." in p]
+    else:
+        return []
+    return [os.path.join(prefix, t) if prefix and not os.path.isabs(t) else t for t in targets]
+
+
+def _find_targets(words):
+    """`find <paths> ... -delete | -exec ...`: the start paths are rewritten."""
+    if not any(w in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf") for w in words[1:]):
+        return []
+    pos = []
+    for w in words[1:]:
+        if w.startswith("-") or w in ("!", "(", ")", ","):
+            break
+        pos.append(w)
+    return pos or ["."]
+
+
+def _nested_script(words):
+    """The inline script of `sh -c '...'`, `eval ...`, or None."""
+    if not words:
+        return None
+    name = os.path.basename(words[0])
+    if name == "eval":
+        return " ".join(words[1:]) if len(words) > 1 else None
+    if name in _SHELLS:
+        for i, w in enumerate(words[1:], 1):
+            if w == "-c" and i + 1 < len(words):
+                return words[i + 1]
+            if w.startswith("-") and not w.startswith("--") and w.endswith("c") and i + 1 < len(words):
+                return words[i + 1]  # `bash -ec '...'`
+    return None
 
 
 def _one_liner_targets(command):
@@ -301,40 +359,72 @@ def _resolve(project, base, raw):
         paths = [ap]
     out = []
     for p in paths:
-        rel = store.rel_path(project, p)
-        if rel:
-            out.append((rel, os.path.isdir(p)))
+        real = os.path.realpath(p) if os.path.lexists(p) else p
+        for cand in {p, real}:
+            rel = store.rel_path(project, cand)
+            if rel:
+                out.append((rel, os.path.isdir(p)))
     return out
 
 
-def write_targets(command, project):
+def write_targets(command, project, _base=None, _depth=0):
     """[(rel_path, is_dir)] project paths the command writes to, in order, without duplicates."""
-    if not isinstance(command, str) or not command.strip():
+    if not isinstance(command, str) or not command.strip() or _depth > MAX_DEPTH:
         return []
-    project = os.path.abspath(project)
-    base = project
+    project = os.path.realpath(os.path.abspath(project))
+    base = _base or project
+    previous = base
+    stack = []  # bases saved on entering a subshell
     found, seen = [], set()
 
-    def add(raw):
-        for rel, is_dir in _resolve(project, base, raw):
+    def add(raw, is_dir=None):
+        for rel, d in _resolve(project, base, raw):
             if rel not in seen:
                 seen.add(rel)
-                found.append((rel, is_dir))
+                found.append((rel, d if is_dir is None else is_dir))
+
+    def add_nested(script):
+        for rel, d in write_targets(script, project, base, _depth + 1):
+            if rel not in seen:
+                seen.add(rel)
+                found.append((rel, d))
 
     for simple in _simple_commands(_tokens(command)):
+        if simple == ["("]:
+            stack.append(base)
+            continue
+        if simple == [")"]:
+            base = stack.pop() if stack else project
+            continue
         words, redirects = _split_redirects(simple)
         for r in redirects:
             add(r)
         plain = _strip_wrappers(_strip_env_assignments(words))
-        if plain and plain[0] == "cd":
+        if plain and plain[0] in ("cd", "pushd", "popd"):
+            if plain[0] == "popd":
+                base, previous = (stack.pop() if stack else project), base
+                continue
             args = [w for w in plain[1:] if not w.startswith("-") or w == "-"]
+            new = None
             if not args:
-                base = os.path.expanduser("~")
+                new = os.path.expanduser("~")
             elif args[0] == "-":
-                base = project
+                new = previous
             elif "$" not in args[0]:
                 target = os.path.expanduser(args[0]) if args[0].startswith("~") else args[0]
-                base = target if os.path.isabs(target) else os.path.normpath(os.path.join(base, target))
+                new = target if os.path.isabs(target) else os.path.normpath(os.path.join(base, target))
+            if new is not None:
+                if plain[0] == "pushd":
+                    stack.append(base)
+                previous, base = base, new
+            continue
+        script = _nested_script(plain)
+        if script is not None:
+            add_nested(script)
+            continue
+        if plain and os.path.basename(plain[0]) == "find":
+            for t in _find_targets(plain):
+                add(t, is_dir=True)
             continue
         for t in _command_targets(words):
             add(t)

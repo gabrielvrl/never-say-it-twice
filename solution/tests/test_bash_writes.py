@@ -169,6 +169,55 @@ class WriteTargetTests(ProjectCase):
         self.assertEqual(self.rels(">"), [])
         self.assertEqual(self.rels("rm -rf"), [])
 
+    def test_nested_shells_and_eval(self):
+        self.assertTrue(self.guarded("sh -c 'rm src/legacy/old-list.js'"))
+        self.assertTrue(self.guarded("bash -c \"echo x > src/legacy/old-list.js\""))
+        self.assertTrue(self.guarded("bash -ec 'cd src/legacy && rm helpers.js'"))
+        self.assertTrue(self.guarded("eval \"rm src/legacy/old-list.js\""))
+        self.assertTrue(self.guarded("sh -c \"sh -c 'rm src/legacy/old-list.js'\""))
+        self.assertFalse(self.guarded("sh -c 'cat src/legacy/old-list.js'"))
+        deep = "rm src/legacy/old-list.js"
+        for _ in range(6):
+            deep = "sh -c %s" % json.dumps(deep)
+        self.assertEqual(self.rels(deep), [], "too deeply nested is given up, not an error")
+
+    def test_git_dash_c_and_tree_rewrites(self):
+        self.assertTrue(self.guarded("git -C src/legacy checkout -- old-list.js"))
+        self.assertTrue(self.guarded("git -C src checkout legacy/old-list.js"))
+        self.assertTrue(self.guarded("git reset --hard HEAD~1"))
+        self.assertTrue(self.guarded("git reset -- src/legacy/old-list.js"))
+        self.assertTrue(self.guarded("git clean -fd"))
+        self.assertTrue(self.guarded("git clean -fd src/legacy"))
+        self.assertTrue(self.guarded("git stash"))
+        self.assertTrue(self.guarded("git stash pop"))
+        self.assertTrue(self.guarded("git apply /tmp/fix.patch"))
+        self.assertTrue(self.guarded("git pull --rebase"))
+        self.assertFalse(self.guarded("git reset HEAD~1"), "soft reset leaves the tree alone")
+        self.assertFalse(self.guarded("git stash list"))
+        self.assertFalse(self.guarded("git -C src/legacy log --oneline"))
+        self.assertFalse(self.guarded("git -C src/legacy diff"))
+        self.assertFalse(self.guarded("git status"))
+
+    def test_find_delete_and_exec(self):
+        self.assertTrue(self.guarded("find src/legacy -name '*.js' -delete"))
+        self.assertTrue(self.guarded("find src -name 'old-*' -exec rm {} \\;"))
+        self.assertTrue(self.guarded("find . -name '*.orig' -delete"))
+        self.assertFalse(self.guarded("find src/legacy -name '*.js'"))
+        self.assertFalse(self.guarded("find src/legacy -type f -print"))
+
+    def test_subshell_scope_and_cd_dash(self):
+        self.assertTrue(self.guarded("(cd src/legacy && rm old-list.js)"))
+        self.assertTrue(self.guarded("(cd src/new) && rm src/legacy/old-list.js"))
+        self.assertFalse(self.guarded("(cd src/legacy) && rm old-list.js"), "cd in a subshell does not leak")
+        self.assertTrue(self.guarded("cd src/legacy; cd /tmp; cd -; rm old-list.js"))
+        self.assertTrue(self.guarded("pushd src/legacy; rm old-list.js; popd"))
+        self.assertFalse(self.guarded("pushd src/legacy; popd; rm old-list.js"))
+
+    def test_symlink_into_guarded_folder(self):
+        os.symlink(os.path.join(self.project, "src/legacy/old-list.js"), os.path.join(self.project, "alias.js"))
+        self.assertTrue(self.guarded("echo x > alias.js"))
+        self.assertTrue(self.guarded("rm alias.js"))
+
     def test_covers(self):
         self.assertTrue(bashwrite.covers("src/legacy/**", "src/legacy/a.js"))
         self.assertTrue(bashwrite.covers("src/legacy/**", "src/legacy", is_dir=True))
@@ -248,7 +297,10 @@ class GuardViaBashTests(ProjectCase):
                 "git checkout -- src/legacy/old-list.js",
                 "git restore src/legacy/old-list.js",
                 "python3 -c \"open('src/legacy/old-list.js','w').write('x')\"",
-                "node -e \"require('fs').writeFileSync('src/legacy/old-list.js','x')\""]
+                "node -e \"require('fs').writeFileSync('src/legacy/old-list.js','x')\"",
+                "sh -c 'rm src/legacy/old-list.js'",
+                "git -C src/legacy checkout -- old-list.js",
+                "find src/legacy -name '*.js' -delete"]
         for i, cmd in enumerate(cmds, 1):
             out = self.bash(cmd)
             self.assertIsNotNone(out, cmd)

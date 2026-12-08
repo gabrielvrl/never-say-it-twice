@@ -293,6 +293,21 @@ class WriteTargetTests(ProjectCase):
         self.assertFalse(self.guarded("echo $'; rm src/legacy/old-list.js'"))
         self.assertTrue(self.guarded("echo 'it\\'; rm src/legacy/old-list.js"), "in plain quotes \\' ends the quote")
 
+    def test_ansi_c_decoding_and_escaped_dollar(self):
+        self.assertTrue(self.guarded("rm $'src/legacy/\\x6fld-list.js'"), "\\x6f is o")
+        self.assertTrue(self.guarded("rm $'src/legacy/\\157ld-list.js'"), "octal")
+        self.assertTrue(self.guarded("rm $'src/legacy/\\u006fld-list.js'"), "unicode")
+        self.assertTrue(self.guarded("rm $'src/\\x6cegacy/old-list.js'"))
+        self.assertTrue(self.guarded("echo \\$'x'; rm src/legacy/old-list.js"), "escaped dollar, plain quotes")
+        self.assertTrue(self.guarded('echo "$(echo \\\\$\'a\'; rm src/legacy/old-list.js)"'))
+        self.assertFalse(self.guarded("echo $'\\n; rm src/legacy/old-list.js'"))
+
+    def test_join_lines_quote_and_escape_aware(self):
+        self.assertTrue(self.guarded('echo "#" &\\\n& rm src/legacy/old-list.js'), "# inside quotes is not a comment")
+        self.assertTrue(self.guarded("echo a\\ #b >\\\n> src/legacy/old-list.js"), "# after an escaped space is a word")
+        self.assertTrue(self.guarded('echo "a\\"#" &\\\n& rm src/legacy/old-list.js'))
+        self.assertTrue(self.guarded("echo x > >(cat) ; echo y > src/legacy/old-list.js"), "operator after a redirect")
+
     def test_unknown_directory_fails_closed(self):
         self.assertTrue(self.guarded("pushd -n src/legacy; rm old-list.js"))
         self.assertTrue(self.guarded("pushd src/new; pushd src/legacy; popd +1; rm old-list.js"))

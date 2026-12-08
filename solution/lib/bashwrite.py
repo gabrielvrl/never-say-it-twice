@@ -92,14 +92,20 @@ def _tok(text, op=False):
 
 def _join_lines(text):
     """Drop backslash-newline pairs everywhere bash does: outside single quotes and comments."""
-    out, i, n, in_single, ansi = [], 0, len(text), False, False
+    out, i, n, in_single, in_double, ansi = [], 0, len(text), False, False, False
     while i < n:
         c = text[i]
-        if c == "#" and not in_single and (not out or out[-1][-1].isspace() or out[-1][-1] in _OP_CHARS):
+        if c == "#" and not in_single and not in_double and \
+                (not out or (len(out[-1]) == 1 and (out[-1].isspace() or out[-1] in _OP_CHARS))):
             j = text.find("\n", i)
             j = n if j < 0 else j
             out.append(text[i:j])  # a comment runs to the raw newline; no joining inside it
             i = j
+            continue
+        if c == '"' and not in_single:
+            in_double = not in_double
+            out.append(c)
+            i += 1
             continue
         if in_single:
             if c == "\\" and ansi and i + 1 < n:
@@ -116,7 +122,7 @@ def _join_lines(text):
                 continue
             out.append(text[i:i + 2])
             i += 2
-        elif c == "'":
+        elif c == "'" and not in_double:
             in_single, ansi = True, bool(out) and out[-1] == "$"
             out.append(c)
             i += 1
@@ -124,6 +130,27 @@ def _join_lines(text):
             out.append(c)
             i += 1
     return "".join(out)
+
+
+def _ansi_decode(body):
+    """Decode the body of a $'...' string the way bash does (\\n, \\t, \\xHH, \\NNN, \\uHHHH, \\e, \\cX, ...)."""
+    body = re.sub(r"\\c(.)", lambda m: "\\x%02x" % (ord(m.group(1).upper()) & 31), body)
+    body = body.replace("\\e", "\\x1b").replace("\\E", "\\x1b").replace("\\?", "?").replace("\\'", "'")
+    try:
+        return body.encode("latin-1", "backslashreplace").decode("unicode_escape")
+    except (UnicodeDecodeError, ValueError):
+        return re.sub(r"\\(.)", r"\1", body)
+
+
+def _ansi_start(text, i):
+    """Is the `'` at i preceded by an unescaped `$`?"""
+    if i == 0 or text[i - 1] != "$":
+        return False
+    j, backslashes = i - 2, 0
+    while j >= 0 and text[j] == "\\":
+        backslashes += 1
+        j -= 1
+    return backslashes % 2 == 0
 
 
 def _single_quote_end(text, i, ansi):
@@ -150,7 +177,7 @@ def _substitution_end(text, i):
             i += 2
             continue
         if c == "'":
-            i = _single_quote_end(text, i + 1, ansi=i > 0 and text[i - 1] == "$")
+            i = _single_quote_end(text, i + 1, ansi=_ansi_start(text, i))
             continue
         if c == '"':
             i += 1
@@ -210,7 +237,7 @@ def _tokens(command):
         if c == "'":
             j = _single_quote_end(text, i + 1, ansi)
             body = text[i + 1:j - 1] if j <= n and text[j - 1:j] == "'" else text[i + 1:j]
-            word.append(re.sub(r"\\(.)", r"\1", body) if ansi else body)
+            word.append(_ansi_decode(body) if ansi else body)
             quoted = True
             i = j
         elif c == '"':
@@ -310,10 +337,10 @@ def _split_redirects(toks):
             if op in WRITE_REDIRECTS:
                 if nxt is not None and not nxt.op and not nxt.isdigit() and nxt != "-":
                     targets.append(str(nxt))
-                i += 2
+                i += 1 if nxt is not None and nxt.op else 2
                 continue
             if op in READ_REDIRECTS or op == "<&":
-                i += 2
+                i += 1 if nxt is not None and nxt.op else 2
                 continue
             i += 1  # any other operator inside a simple command: skip it
             continue

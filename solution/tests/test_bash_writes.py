@@ -217,6 +217,7 @@ class WriteTargetTests(ProjectCase):
 
     def test_quoted_operators_are_words(self):
         self.assertTrue(self.guarded("cd src/legacy && echo ')' && rm old-list.js"))
+        self.assertFalse(self.guarded("cd $DIR; cd /tmp; rm old-list.js"), "an absolute cd is known again")
         self.assertTrue(self.guarded("(cd src/legacy; echo ')'; rm old-list.js)"))
         self.assertTrue(self.guarded("cd src/legacy; echo ';'; rm old-list.js"))
         self.assertTrue(self.guarded("echo x > 'src/legacy/old-list.js'"))
@@ -241,6 +242,34 @@ class WriteTargetTests(ProjectCase):
         os.symlink(os.path.join(self.project, "src/legacy/old-list.js"), os.path.join(self.project, "alias.js"))
         self.assertTrue(self.guarded("echo x > alias.js"))
         self.assertTrue(self.guarded("rm alias.js"))
+
+    def test_substitution_inside_double_quotes(self):
+        self.assertTrue(self.guarded('echo "$(rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "result: `rm src/legacy/old-list.js`"'))
+        self.assertTrue(self.guarded('echo "$(cd src/legacy && rm old-list.js)"'))
+        self.assertTrue(self.guarded('x="$(echo hi > src/legacy/old-list.js)"'))
+        self.assertFalse(self.guarded('echo "$(cat src/legacy/old-list.js)"'))
+        self.assertFalse(self.guarded('echo "rm src/legacy/old-list.js"'))
+
+    def test_line_continuation_and_comments(self):
+        self.assertTrue(self.guarded("rm \\\nsrc/legacy/old-list.js"))
+        self.assertTrue(self.guarded("cp /tmp/a.js \\\n  src/legacy/old-list.js"))
+        self.assertTrue(self.guarded("cd src/legacy # go there\nrm old-list.js"))
+        self.assertTrue(self.guarded("cd src/legacy; # )\nrm old-list.js"))
+        self.assertTrue(self.guarded("echo $'x' > src/legacy/old-list.js"))
+        self.assertFalse(self.guarded("# rm src/legacy/old-list.js"))
+        self.assertFalse(self.guarded("echo hi # > src/legacy/old-list.js"))
+
+    def test_unknown_directory_fails_closed(self):
+        self.assertTrue(self.guarded("pushd -n src/legacy; rm old-list.js"))
+        self.assertTrue(self.guarded("pushd src/new; pushd src/legacy; popd +1; rm old-list.js"))
+        self.assertTrue(self.guarded("cd $DIR && rm old-list.js"))
+        self.assertTrue(self.guarded('cd "$(mktemp -d)" && rm old-list.js'))
+        self.assertFalse(self.guarded("cd $DIR && rm /tmp/old-list.js"), "absolute paths still resolve")
+        self.assertFalse(self.guarded("cd $DIR && npm test"))
+        self.assertFalse(self.guarded("cd $DIR && cat old-list.js"))
+        self.assertTrue(self.guarded("cd $DIR; cd src/legacy; rm old-list.js"), "stays unknown after a relative cd")
+        self.assertTrue(self.guarded("cd $DIR; cd %s; rm old-list.js" % os.path.join(self.project, "src/legacy")))
 
     def test_covers(self):
         self.assertTrue(bashwrite.covers("src/legacy/**", "src/legacy/a.js"))

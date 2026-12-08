@@ -123,10 +123,13 @@ output. Context injected by hooks is capped under Claude Code's 10,000-character
 - Lessons are learned from command pairs. A different working command with the same tool is
   taken as the fix, which can be wrong when the real fix was a code change.
 - Guards match the raw command with a regex, so `grep "npm install"` also counts as a breach.
-- Bash write detection is a parser of common shell shapes, not a shell. It follows `cd`, subshells,
-  `sh -c`/`eval` (three levels deep), `git -C`, `find -delete`, and symlinks, but paths built from
-  variables (`$OUT/file`), scripts run from a file, or unusual tools are not seen. If the parser
-  itself fails the hook stays silent rather than blocking: it is a guard against habit, not a sandbox.
+- Bash write detection is a parser of common shell shapes, not a shell. It tracks quoting, follows
+  `cd`, subshells, `$(...)`, `sh -c`/`eval` (three levels deep), `git -C`, `find -delete` and symlinks.
+  Paths built from variables (`$OUT/file`), scripts run from a file, or unusual tools are not seen.
+  After a `cd` it cannot follow (`cd "$DIR"`, `pushd -n`) every relative write counts as touching the
+  guarded paths. A command bash would reject (unterminated quote) writes nothing and is not counted.
+  If the parser itself fails the hook stays silent rather than blocking: it is a guard against habit,
+  not a sandbox.
 - Marking a rule stale is a heuristic: a rule about a file that should not exist yet is flagged.
 
 ## Licence

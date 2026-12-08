@@ -76,6 +76,7 @@ _OPERATORS = ("&&", "||", "|&", ";;", "&>>", "&>", ">>", ">|", ">&", "<<<", "<<"
               ";", "|", "&", "(", ")", "<", ">")
 _OP_CHARS = set(";&|()<>")
 _SUBSHELL_OPEN, _SUBSHELL_CLOSE = ("(",), (")",)
+_UNKNOWN = "?"  # base directory after a cd the parser could not follow
 
 
 class _Tok(str):
@@ -92,10 +93,12 @@ def _tok(text, op=False):
 def _tokens(command):
     """Tokenize with quote tracking: `')'` is a word, a bare `)` is an operator.
 
-    Newlines separate commands; `$(` and backticks open a nested command."""
-    text = command.replace("\r\n", "\n").replace("\n", " ; ")
-    text = text.replace("$(", " ( ").replace("`", " ; ")
-    out, word, quoted, i, n = [], [], False, 0, len(text)
+    Returns (tokens, nested): nested holds the bodies of `$(...)` and backtick
+    substitutions found inside double quotes, to be parsed as commands of their own.
+    Newlines separate commands, `#` starts a comment, a backslash-newline joins lines,
+    and `$(` / backticks outside quotes open a nested command in the token stream."""
+    text = command.replace("\r\n", "\n").replace("\\\n", "")
+    out, nested, word, quoted, i, n = [], [], [], False, 0, len(text)
 
     def flush():
         nonlocal word, quoted
@@ -105,6 +108,9 @@ def _tokens(command):
 
     while i < n:
         c = text[i]
+        if c == "$" and i + 1 < n and text[i + 1] in "'\"":
+            i += 1  # $'...' and $"..." are quoted strings
+            c = text[i]
         if c == "'":
             j = text.find("'", i + 1)
             if j < 0:
@@ -117,14 +123,46 @@ def _tokens(command):
             while i < n and text[i] != '"':
                 if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
                     i += 1
-                word.append(text[i])
-                i += 1
+                    word.append(text[i])
+                    i += 1
+                elif text[i] == "$" and text.startswith("$(", i):
+                    j, depth = i + 2, 1
+                    while j < n and depth:
+                        depth += {"(": 1, ")": -1}.get(text[j], 0)
+                        j += 1
+                    nested.append(text[i + 2:j - 1])
+                    word.append("$")
+                    i = j
+                elif text[i] == "`":
+                    j = text.find("`", i + 1)
+                    j = n if j < 0 else j
+                    nested.append(text[i + 1:j])
+                    word.append("$")
+                    i = j + 1
+                else:
+                    word.append(text[i])
+                    i += 1
             quoted = True
             i += 1
         elif c == "\\":
             if i + 1 < n:
                 word.append(text[i + 1])
             i += 2
+        elif c == "$" and text.startswith("$(", i):
+            flush()
+            out.append(_tok("(", op=True))  # $(...) outside quotes: a subshell in the stream
+            i += 2
+        elif c == "`":
+            flush()
+            out.append(_tok(";", op=True))  # backtick outside quotes: what follows runs too
+            i += 1
+        elif c == "#" and not word and not quoted:
+            j = text.find("\n", i)
+            i = n if j < 0 else j  # comment runs to the end of the line
+        elif c == "\n":
+            flush()
+            out.append(_tok(";", op=True))
+            i += 1
         elif c.isspace():
             flush()
             i += 1
@@ -144,7 +182,7 @@ def _tokens(command):
             word.append(c)
             i += 1
     flush()
-    return out
+    return out, nested
 
 
 def _simple_commands(tokens):
@@ -453,13 +491,19 @@ def write_targets(command, project, _base=None, _depth=0):
     if _depth > MAX_DEPTH:
         return [(".", True)]  # nobody nests four shells by accident: treat as touching everything
     project = os.path.realpath(os.path.abspath(project))
-    base = _base or project
+    base = project if _base is None else _base  # _UNKNOWN once a cd could not be followed
     previous = base
     scopes = []  # bases saved on entering a subshell
     dirs = []    # the pushd/popd stack, as bash keeps it (top is the current dir's predecessor)
     found, seen = [], set()
 
     def add(raw, is_dir=None):
+        if base is _UNKNOWN and raw and not os.path.isabs(os.path.expanduser(raw)) and "$" not in raw:
+            # relative write from a directory we could not follow: assume the worst
+            if "." not in seen:
+                seen.add(".")
+                found.append((".", True))
+            return
         for rel, d in _resolve(project, base, raw):
             if rel not in seen:
                 seen.add(rel)
@@ -471,7 +515,10 @@ def write_targets(command, project, _base=None, _depth=0):
                 seen.add(rel)
                 found.append((rel, d))
 
-    for simple in _simple_commands(_tokens(command)):
+    tokens, nested = _tokens(command)
+    for script in nested:
+        add_nested(script)
+    for simple in _simple_commands(tokens):
         if simple is _SUBSHELL_OPEN:
             scopes.append((base, list(dirs)))
             continue
@@ -485,12 +532,18 @@ def write_targets(command, project, _base=None, _depth=0):
         plain = _strip_wrappers(_strip_env_assignments(words))
         if plain and plain[0] in ("cd", "pushd", "popd"):
             args = [w for w in plain[1:] if not w.startswith("-") or w == "-"]
+            opts = [w for w in plain[1:] if w.startswith("-") and w != "-" or re.match(r"^[+-]\d+$", w)]
+            if plain[0] != "cd" and (any(o not in ("-L", "-P") for o in opts) or any("$" in a for a in args)):
+                previous, base = base, _UNKNOWN  # pushd -n / popd +2 / pushd "$dir": not modelled
+                continue
             if plain[0] == "popd":
                 if dirs:  # with an empty stack bash prints an error and stays put
                     previous, base = base, dirs.pop()
                 continue
             new = None
-            if not args:
+            if args and args[0] != "-" and ("$" in args[0] or (base is _UNKNOWN and not os.path.isabs(os.path.expanduser(args[0])))):
+                new = _UNKNOWN  # cd "$DIR": from here on we do not know where relative paths land
+            elif not args:
                 if plain[0] == "pushd":
                     if dirs:  # bare pushd swaps the two top dirs
                         new, dirs[-1] = dirs[-1], base

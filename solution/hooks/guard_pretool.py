@@ -4,6 +4,11 @@ A rule may carry a `guard`:
     {"tool": "Bash", "pattern": "<python regex>"}          forbidden command shape
     {"tool": "Edit|Write", "paths": ["glob", ...]}         files that must not be edited
 
+A path guard also applies to Bash commands that WRITE to a guarded path
+(redirections, cp/mv/rsync/install, tee, sed -i, rm, git checkout/restore,
+python/node one-liners that open a path for writing; see lib/bashwrite.py).
+Read-only commands (cat, grep, ls, git diff) do not count.
+
 On each matching tool call the rule's violation counter goes up. Below the
 threshold the hook adds a reminder next to the call and lets it run; at or
 above it the call is denied with the rule, its reason, who set it, and how to
@@ -18,6 +23,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import bashwrite  # noqa: E402
 import hookio  # noqa: E402
 import redact  # noqa: E402
 import store  # noqa: E402
@@ -97,6 +103,15 @@ def _edit_guard_matches(guard, rel):
     return any(isinstance(g, str) and g and store.glob_match(g, rel) for g in paths)
 
 
+def _bash_writes_guarded(guard, targets):
+    """Does the Bash command write to any path the guard protects? targets: [(rel, is_dir)]."""
+    paths = guard.get("paths")
+    if not targets or not isinstance(paths, list):
+        return False
+    return any(isinstance(g, str) and g and bashwrite.covers(g, rel, is_dir)
+               for g in paths for rel, is_dir in targets)
+
+
 def _guard_kind(guard):
     """'bash', 'edit' or None for a malformed guard."""
     if not isinstance(guard, dict):
@@ -143,12 +158,20 @@ def evaluate(project, payload):
         return None, []
     data = store.load(project)
     matches = []
+    targets = None  # paths a Bash command writes to; computed once, only if a path guard exists
     for rule in store.active_rules(data):
         kind = _guard_kind(rule.get("guard"))
         if kind == "bash" and tool == "Bash":
             hit = _bash_guard_matches(rule["guard"], command)
         elif kind == "edit" and tool in EDIT_TOOLS:
             hit = _edit_guard_matches(rule["guard"], rel)
+        elif kind == "edit" and tool == "Bash":
+            if targets is None:
+                try:
+                    targets = bashwrite.write_targets(command, project)
+                except Exception:
+                    targets = []
+            hit = _bash_writes_guarded(rule["guard"], targets)
         else:
             hit = False
         if hit and rule.get("id"):

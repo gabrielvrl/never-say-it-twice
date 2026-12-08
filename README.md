@@ -29,7 +29,7 @@ hook exits quietly and Claude works as before.
 | **Apply a rule only where it belongs** | `applies_to.paths` (globs) and `applies_to.tasks` (words). Scoped rules are not injected at session start; a PreToolUse hook shows them only when Claude reads, edits or runs something inside those paths, and a UserPromptSubmit hook only when the prompt is about that task or path. Repeats in one session are suppressed. |
 | **Learn from what went wrong** | PostToolUseFailure keeps a redacted, truncated record of a failed Bash command. When a similar command later succeeds, the pair becomes a lesson ("`npm test` fails here; use `pnpm test` instead", with the error as why, "Claude (observed)" as who). Lessons are shown at the start of later sessions. |
 | **Keep the instructions clean** | The store dedupes: a new rule that overlaps an active one replaces it (the old one is retired with a link to the new). Active rules are mirrored into `CLAUDE.md` inside one managed block per file that is **replaced, never appended to**; retired rules disappear, human lines that say the same thing are removed, empty blocks are deleted. |
-| **Stop a rule being broken again** | A rule with a `guard` (`bash:<regex>` for forbidden commands, `edit:<globs>` for files that must not be edited) reminds on the first breach and **denies the tool call** from the second, with the rule, its why, who set it and how to retire it. The count persists across sessions. |
+| **Stop a rule being broken again** | A rule with a `guard` (`bash:<regex>` for forbidden commands, `edit:<globs>` for files that must not be edited) reminds on the first breach and **denies the tool call** from the second, with the rule, its why, who set it and how to retire it. The count persists across sessions. A path guard also catches Bash commands that write to the path (`>`/`>>`, `cp`/`mv`/`rsync`/`install`, `tee`, `sed -i`, `rm`, `git checkout`/`restore`, python/node one-liners that open it for writing); `cat`, `grep`, `ls`, `git diff` and other read-only commands do not count. |
 
 ## What it writes, and where
 
@@ -108,6 +108,7 @@ solution/
   lib/store.py                 the store and its CLI
   lib/redact.py                secret redaction
   lib/claudemd.py              CLAUDE.md managed blocks
+  lib/bashwrite.py             which project paths a Bash command writes to (for path guards)
   lib/hookio.py                hook stdin/stdout contract
   tests/                       python3 -m unittest discover -s solution/tests
 ```
@@ -122,6 +123,8 @@ output. Context injected by hooks is capped under Claude Code's 10,000-character
 - Lessons are learned from command pairs. A different working command with the same tool is
   taken as the fix, which can be wrong when the real fix was a code change.
 - Guards match the raw command with a regex, so `grep "npm install"` also counts as a breach.
+- Bash write detection is a parser of common shell shapes, not a shell. Paths built from variables
+  (`$OUT/file`), scripts run from a file, or unusual tools are not seen.
 - Marking a rule stale is a heuristic: a rule about a file that should not exist yet is flagged.
 
 ## Licence

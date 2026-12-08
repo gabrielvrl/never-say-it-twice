@@ -39,6 +39,17 @@ class RedactText(unittest.TestCase):
         out = redact.redact_text("DATABASE_URL=postgres:" + "//admin:s3cretPass@db.example.com:5432/app")
         self.assertEqual(out, "DATABASE_URL=" + R)
 
+    def test_bypass_shapes(self):
+        # userinfo without a colon, quoted values with spaces/commas, short values
+        out = redact.redact_text("see https:" + "//tok3nOnly@api.example.com/x")
+        self.assertNotIn("tok3nOnly", out)
+        self.assertIn("api.example.com", out)
+        out = redact.redact_text('api_key: "ab, cd; ef"')
+        self.assertEqual(out, 'api_key: "' + R + '"')
+        out = redact.redact_text("SECRET_TOKEN=ab,cd;ef")
+        self.assertEqual(out, "SECRET_TOKEN=" + R)
+        self.assertEqual(redact.redact_text("password=ab"), "password=" + R)
+
     def test_env_style_assignments(self):
         for line in ["API_KEY=abcd1234efgh", "export STRIPE_SECRET = 'whsec_1234abcd'",
                      'password: "hunter22"', '"accessToken": "zzzz-1111"', "DB_PASSWORD=p@ss"]:

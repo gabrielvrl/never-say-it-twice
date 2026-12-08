@@ -76,6 +76,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -125,9 +126,12 @@ def load(project):
 def save(project, data):
     data = redact.redact_obj(data)
     path = store_path(project)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    if os.path.islink(folder) or os.path.islink(path):
+        return  # never follow a symlink out of the project
+    fd, tmp = tempfile.mkstemp(prefix=".memory-", suffix=".tmp", dir=folder)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
@@ -380,8 +384,8 @@ def add_failure(data, command, error, session_id):
         "id": _new_id("f"),
         "when": now_iso(),
         "session_id": session_id or "",
-        "command": (command or "")[:300],
-        "error": (error or "")[:MAX_ERROR_CHARS],
+        "command": redact.redact_text(command or "")[:300],
+        "error": redact.redact_text(error or "")[:MAX_ERROR_CHARS],
         "resolved": False,
     }
     fl = data.setdefault("failures", [])

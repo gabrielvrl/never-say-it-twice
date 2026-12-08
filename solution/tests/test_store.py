@@ -24,7 +24,8 @@ class StoreTests(unittest.TestCase):
     def test_load_corrupt_is_empty(self):
         path = store.store_path(self.project)
         os.makedirs(os.path.dirname(path))
-        open(path, "w").write("{not json")
+        with open(path, "w") as f:
+            f.write("{not json")
         self.assertEqual(store.load(self.project)["rules"], [])
 
     def test_add_save_load_roundtrip(self):
@@ -45,7 +46,8 @@ class StoreTests(unittest.TestCase):
         d = store.load(self.project)
         store.add_rule(d, store.new_rule("token is ghp_" + "A" * 36, "API_KEY=abcd1234efgh", "me"))
         store.save(self.project, d)
-        raw = open(store.store_path(self.project)).read()
+        with open(store.store_path(self.project)) as f:
+            raw = f.read()
         self.assertNotIn("ghp_", raw)
         self.assertNotIn("abcd1234efgh", raw)
         self.assertIn("[redacted]", raw)

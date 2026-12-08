@@ -37,12 +37,13 @@ _TOKEN_PATTERNS = [
 _TOKEN_RE = re.compile("|".join("(?:%s)" % p for p in _TOKEN_PATTERNS))
 
 # URL with credentials before the host -> keep scheme and host, drop user and password.
-_URL_CRED_RE = re.compile(r"([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
+_URL_CRED_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s]*)@(?=[^/\s@]*(?:[/\s?#]|$))")
 
 # KEY=value / KEY: value / "key": "value" where the key name says it is a secret.
 _SECRET_KEY = r"[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passwd|pwd|api[_-]?key|private[_-]?key|access[_-]?key|auth|credential|client[_-]?secret|signing[_-]?key|encryption[_-]?key|database_url|db_url|connection_string|dsn)[A-Za-z0-9_.-]*"
 _KV_RE = re.compile(
-    r"(?i)(\b" + _SECRET_KEY + r"\b[\"']?\s*(?:=|:)\s*)([\"']?)([^\s\"',;]{4,})(\2)"
+    r"(?i)(\b" + _SECRET_KEY + r"\b[\"']?\s*(?:=|:)\s*)"
+    r"(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s]+))"
 )
 
 # Long high-entropy runs with no spaces: hex, base64, urlsafe base64.
@@ -69,12 +70,20 @@ def _looks_random(s):
     return classes >= 3
 
 
+def _kv_sub(m):
+    if m.group(2) is not None:
+        return m.group(1) + '"' + REDACTED + '"'
+    if m.group(3) is not None:
+        return m.group(1) + "'" + REDACTED + "'"
+    return m.group(1) + REDACTED
+
+
 def redact_text(text):
     if not isinstance(text, str) or not text:
         return text
     out = _TOKEN_RE.sub(REDACTED, text)
     out = _URL_CRED_RE.sub(lambda m: m.group(1) + REDACTED + "@", out)
-    out = _KV_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED + m.group(4), out)
+    out = _KV_RE.sub(_kv_sub, out)
     out = _ENTROPY_RE.sub(lambda m: REDACTED if _looks_random(m.group(0)) else m.group(0), out)
     return out
 

@@ -62,6 +62,7 @@ Public API (stable; hooks and skills call these, agents do not change them):
     task_applies(rule, text)           -> bool (True when rule has no task scope)
     is_global(rule)                    -> bool (no paths and no tasks)
     format_rule(rule)                  -> one line: text (why; who, date; applies; until)
+    status_text(data)                  -> grouped summary: lessons, active, stale, retired, pending failures
     truncate(text, limit=9000)         -> text cut with a note, for the 10k injection cap
     add_failure(data, command, error, session_id) -> failure
     pending_failures(data)             -> [failure] (resolved == False)
@@ -383,6 +384,39 @@ def truncate(text, limit=9000):
     return text[:limit - len(note)].rstrip() + note
 
 
+def status_text(data):
+    """Human-readable summary of everything kept, grouped by state."""
+    rules = data.get("rules", [])
+    groups = [
+        ("Lessons from failures (active)", [r for r in rules if r.get("status") == "active" and r.get("kind") == "lesson"]),
+        ("Active rules and decisions", [r for r in rules if r.get("status") == "active" and r.get("kind") != "lesson"]),
+        ("Possibly stale (confirm with the user)", [r for r in rules if r.get("status") == "stale"]),
+        ("Retired", [r for r in rules if r.get("status") == "retired"]),
+    ]
+    out = ["Project memory status: %d kept, %d active" % (len(rules), len(active_rules(data)))]
+    for title, rs in groups:
+        if not rs:
+            continue
+        out.append("")
+        out.append("%s (%d):" % (title, len(rs)))
+        for r in rs:
+            line = "- [%s] %s" % (r.get("id", ""), format_rule(r))
+            if r.get("violations"):
+                line += "; breaches: %d" % r["violations"]
+            if r.get("status") in ("retired", "stale") and r.get("status_reason"):
+                line += " -- %s: %s (%s)" % (r["status"], r["status_reason"], _short_date(r.get("status_when")))
+            out.append(line)
+    pend = pending_failures(data)
+    if pend:
+        out.append("")
+        out.append("Failed commands not yet explained (%d):" % len(pend))
+        for f in pend:
+            out.append("- %s `%s`" % (_short_date(f.get("when")), f.get("command", "")[:100]))
+    if len(rules) == 0 and not pend:
+        out.append("(nothing recorded yet)")
+    return "\n".join(out)
+
+
 # --- failures -----------------------------------------------------------------
 
 def add_failure(data, command, error, session_id):
@@ -480,6 +514,7 @@ def main(argv=None):
     s.add_argument("id")
     sub.add_parser("path", help="print the store path")
     sub.add_parser("sync", help="rewrite the CLAUDE.md managed blocks from the store")
+    sub.add_parser("status", help="everything kept: lessons, active, stale and retired rules, pending failures")
 
     args = ap.parse_args(argv)
     project = os.path.abspath(args.project) if args.project else project_dir()
@@ -492,6 +527,9 @@ def main(argv=None):
         import claudemd
         for p in claudemd.sync(project, data):
             print("wrote %s" % os.path.relpath(p, project))
+        return 0
+    if args.cmd == "status":
+        print(status_text(data))
         return 0
     if args.cmd == "list":
         rules = data["rules"] if args.all else active_rules(data)

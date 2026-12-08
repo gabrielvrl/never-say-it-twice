@@ -167,3 +167,28 @@ class StoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusTests(unittest.TestCase):
+    def test_status_groups_everything(self):
+        project = tempfile.mkdtemp()
+        try:
+            d = store.load(project)
+            self.assertIn("(nothing recorded yet)", store.status_text(d))
+            a = store.add_rule(d, store.new_rule("Use pnpm, never npm.", "lockfile", "Dana", when="2026-12-08T10:00:00Z"))
+            store.record_violation(d, a["id"], "npm i")
+            store.add_rule(d, store.new_rule("`npm test` fails; use `pnpm test`.", "vitest missing", "Claude (observed)", kind="lesson"))
+            s = store.add_rule(d, store.new_rule("Leave src/legacy alone.", "Sam rewrites it", "Sam", paths=["src/legacy/**"]))
+            store.mark_stale(d, s["id"], "src/legacy no longer exists")
+            r = store.add_rule(d, store.new_rule("Deploy Tuesdays.", "ops", "Ops"))
+            store.retire_rule(d, r["id"], "team changed its mind")
+            store.add_failure(d, "yarn test", "yarn: command not found", "s1")
+            out = store.status_text(d)
+            for needle in ["Lessons from failures (active) (1)", "Active rules and decisions (1)", "Possibly stale", "Retired (1)",
+                           "why: lockfile", "from: Dana, 2026-12-08", "applies: paths src/legacy/**", "breaches: 1",
+                           "stale: src/legacy no longer exists", "retired: team changed its mind",
+                           "Failed commands not yet explained (1)", "`yarn test`"]:
+                self.assertIn(needle, out)
+            self.assertEqual(store.main(["--project", project, "status"]), 0)
+        finally:
+            shutil.rmtree(project)

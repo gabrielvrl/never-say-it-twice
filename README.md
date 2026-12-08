@@ -73,6 +73,9 @@ at all, and anything that looks like a `.env` dump is refused.
 }
 ```
 
+Ask `/never-say-it-twice:status` any time to see everything kept: lessons, active rules, stale and retired
+rules (each with why, who, when, where it applies and why it ended) and failed commands not yet explained.
+
 Claude records it by running the store CLI (the skill explains when and how):
 
 ```bash
@@ -101,6 +104,7 @@ solution/
   hooks/failure_post.py        record a failed command
   hooks/success_post.py        failed-then-worked -> lesson
   skills/remember/SKILL.md     when and how Claude records, replaces or retires a rule
+  skills/status/SKILL.md       /never-say-it-twice:status: everything kept, grouped by state
   lib/store.py                 the store and its CLI
   lib/redact.py                secret redaction
   lib/claudemd.py              CLAUDE.md managed blocks

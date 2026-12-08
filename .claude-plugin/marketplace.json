@@ -1,11 +1,11 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "Your name" },
+  "owner": { "name": "gabrielvrl", "url": "https://github.com/gabrielvrl" },
   "plugins": [
     {
       "name": "never-say-it-twice",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Project memory for Claude Code: remembers decisions with who, when and why; scopes, expires, enforces and cleans up rules."
     }
   ]
 }

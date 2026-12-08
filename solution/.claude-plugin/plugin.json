@@ -1,5 +1,9 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "Project memory for Claude Code: remembers decisions with who, when and why; scopes, expires, enforces and cleans up rules.",
+  "author": { "name": "Gabriel Varela", "url": "https://github.com/gabrielvrl" },
+  "license": "MIT",
+  "repository": "https://github.com/gabrielvrl/never-say-it-twice",
+  "keywords": ["memory", "hooks", "rules", "claude-md", "project-knowledge"]
 }

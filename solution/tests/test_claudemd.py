@@ -89,3 +89,22 @@ class ClaudeMdTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContainmentTests(unittest.TestCase):
+    def test_traversal_and_symlink_targets_are_refused(self):
+        project = tempfile.mkdtemp()
+        outside = tempfile.mkdtemp()
+        try:
+            os.symlink(outside, os.path.join(project, "linked"))
+            d = store.load(project)
+            store.add_rule(d, store.new_rule("a", "b", "c", paths=["../**"]))
+            store.add_rule(d, store.new_rule("d", "e", "f", paths=["linked/**"]))
+            store.save(project, d)
+            self.assertFalse(os.path.exists(os.path.join(outside, "CLAUDE.md")))
+            self.assertFalse(os.path.exists(os.path.join(os.path.dirname(project), "CLAUDE.md")) and
+                             claudemd.START in read(os.path.join(os.path.dirname(project), "CLAUDE.md")))
+            self.assertIn("- a.", read(os.path.join(project, "CLAUDE.md")))  # both fall back to the root
+        finally:
+            shutil.rmtree(project)
+            shutil.rmtree(outside)

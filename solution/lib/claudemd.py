@@ -22,6 +22,7 @@ Public API:
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import redact  # noqa: E402
@@ -57,9 +58,16 @@ def _folder_of(rule, project):
         prefixes.append("/".join(x for x in parts if x))
     common = os.path.commonpath(prefixes) if all(prefixes) else ""
     common = common.replace(os.sep, "/")
-    if not common or common == ".":
+    if not common or common == "." or common.startswith("/") or ".." in common.split("/"):
         return ""
-    return common if os.path.isdir(os.path.join(project, common)) else ""
+    return common if _inside(project, os.path.join(project, common)) and os.path.isdir(os.path.join(project, common)) else ""
+
+
+def _inside(project, path):
+    """True when path resolves inside the project (no traversal, no symlink escape)."""
+    real_project = os.path.realpath(project)
+    real = os.path.realpath(path)
+    return real == real_project or real.startswith(real_project + os.sep)
 
 
 def _line(rule, in_folder):
@@ -113,7 +121,9 @@ def _read(path):
         return ""
 
 
-def _write(path, content):
+def _write(path, content, project):
+    if not _inside(project, os.path.dirname(path)) or os.path.islink(path):
+        return False
     if not content.strip():
         if os.path.exists(path):
             os.remove(path)
@@ -121,9 +131,12 @@ def _write(path, content):
         return False
     if _read(path) == content:
         return False
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".CLAUDE-", suffix=".tmp", dir=folder)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
+    os.replace(tmp, path)
     return True
 
 
@@ -161,6 +174,6 @@ def sync(project, data):
             new = (body + "\n\n" + block) if body else block
         else:
             new = (body + "\n") if body else ""
-        if _write(path, new):
+        if _write(path, new, project):
             changed.append(path)
     return changed

@@ -27,7 +27,7 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 NOTE_CHARS = 120
 SHOW_CHARS = 80
 REASON_CHARS = 600
-_COMPOUND_RE = re.compile(r"[;&|`\n]|\$\(")
+_COMPOUND_RE = re.compile(r"[;&|`\n\r<>(){}$]")
 
 
 def _plugin_root():

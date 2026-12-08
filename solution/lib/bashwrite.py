@@ -90,6 +90,55 @@ def _tok(text, op=False):
     return t
 
 
+def _join_lines(text):
+    """Drop backslash-newline pairs everywhere bash does: outside single quotes and comments."""
+    out, i, n, in_single, ansi = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if c == "#" and not in_single and (not out or out[-1][-1].isspace() or out[-1][-1] in _OP_CHARS):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])  # a comment runs to the raw newline; no joining inside it
+            i = j
+            continue
+        if in_single:
+            if c == "\\" and ansi and i + 1 < n:
+                out.append(text[i:i + 2])  # $'...' honours backslash escapes
+                i += 2
+                continue
+            if c == "'":
+                in_single = ansi = False
+            out.append(c)
+            i += 1
+        elif c == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2  # the continuation itself
+                continue
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "'":
+            in_single, ansi = True, bool(out) and out[-1] == "$"
+            out.append(c)
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _single_quote_end(text, i, ansi):
+    """Index just past the `'` closing a single-quoted span starting at i; $'...' honours escapes."""
+    n = len(text)
+    while i < n:
+        if ansi and text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == "'":
+            return i + 1
+        i += 1
+    return n
+
+
 def _substitution_end(text, i):
     """Index of the `)` closing a `$(` whose body starts at i, honouring quotes, escapes and nesting.
 
@@ -101,8 +150,7 @@ def _substitution_end(text, i):
             i += 2
             continue
         if c == "'":
-            j = text.find("'", i + 1)
-            i = n if j < 0 else j + 1
+            i = _single_quote_end(text, i + 1, ansi=i > 0 and text[i - 1] == "$")
             continue
         if c == '"':
             i += 1
@@ -118,7 +166,7 @@ def _substitution_end(text, i):
             j = text.find("`", i + 1)
             i = n if j < 0 else j + 1
             continue
-        if c == "#" and (i == 0 or text[i - 1].isspace()):
+        if c == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in _OP_CHARS):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
@@ -143,7 +191,7 @@ def _tokens(command):
     substitutions found inside double quotes, to be parsed as commands of their own.
     Newlines separate commands, `#` starts a comment, a backslash-newline joins lines,
     and `$(` / backticks outside quotes open a nested command in the token stream."""
-    text = command.replace("\r\n", "\n")
+    text = _join_lines(command.replace("\r\n", "\n"))
     out, nested, word, quoted, i, n = [], [], [], False, 0, len(text)
 
     def flush():
@@ -154,16 +202,17 @@ def _tokens(command):
 
     while i < n:
         c = text[i]
+        ansi = False
         if c == "$" and i + 1 < n and text[i + 1] in "'\"":
             i += 1  # $'...' and $"..." are quoted strings
             c = text[i]
+            ansi = c == "'"
         if c == "'":
-            j = text.find("'", i + 1)
-            if j < 0:
-                j = n
-            word.append(text[i + 1:j])
+            j = _single_quote_end(text, i + 1, ansi)
+            body = text[i + 1:j - 1] if j <= n and text[j - 1:j] == "'" else text[i + 1:j]
+            word.append(re.sub(r"\\(.)", r"\1", body) if ansi else body)
             quoted = True
-            i = j + 1
+            i = j
         elif c == '"':
             i += 1
             while i < n and text[i] != '"':

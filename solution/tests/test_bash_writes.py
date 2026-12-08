@@ -278,6 +278,21 @@ class WriteTargetTests(ProjectCase):
         self.assertTrue(self.guarded('echo "$(rm src/legacy/old-list.js"'), "unterminated: parsed to the end")
         self.assertFalse(self.guarded('echo "$(echo \')\')" ; echo "rm src/legacy/old-list.js"'))
 
+    def test_continuations_inside_operators_and_substitutions(self):
+        self.assertTrue(self.guarded("echo x &\\\n& rm src/legacy/old-list.js"))
+        self.assertTrue(self.guarded("echo x >\\\n> src/legacy/old-list.js"))
+        self.assertTrue(self.guarded('echo "$\\\n(rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded('echo "$(echo a \\\n ; rm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded("echo 'a\\\nb'; rm src/legacy/old-list.js"), "no joining inside single quotes")
+
+    def test_comment_after_operator_and_ansi_quotes(self):
+        self.assertTrue(self.guarded('echo "$(echo x;# )\nrm src/legacy/old-list.js)"'))
+        self.assertTrue(self.guarded("echo x;# ')'\nrm src/legacy/old-list.js"))
+        self.assertTrue(self.guarded("echo $'it\\'s'; rm src/legacy/old-list.js"), "escaped quote inside $'...'")
+        self.assertTrue(self.guarded('echo "$(echo $\'a\\\')\'; rm src/legacy/old-list.js)"'))
+        self.assertFalse(self.guarded("echo $'; rm src/legacy/old-list.js'"))
+        self.assertTrue(self.guarded("echo 'it\\'; rm src/legacy/old-list.js"), "in plain quotes \\' ends the quote")
+
     def test_unknown_directory_fails_closed(self):
         self.assertTrue(self.guarded("pushd -n src/legacy; rm old-list.js"))
         self.assertTrue(self.guarded("pushd src/new; pushd src/legacy; popd +1; rm old-list.js"))
